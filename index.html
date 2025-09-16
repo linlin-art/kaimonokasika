@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>買い物可視化Webアプリ</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root{ --bg:#0b0b10; --panel:#13141a; --muted:#9aa0a6; --text:#e7e9ea; --brand:#67b8f7; --danger:#ff6b6b; }
+    html,body{height:100%}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,"Noto Sans JP",sans-serif}
+    .wrap{max-width:1100px;margin:auto;padding:24px}
+    h1{font-size:1.6rem;margin:0 0 16px}
+    .card{background:var(--panel);border:1px solid #20222b;border-radius:12px;box-shadow:0 2px 16px rgba(0,0,0,.2);margin-bottom:16px}
+    .card-h{padding:14px 16px;border-bottom:1px solid #1e2028;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+    .card-b{padding:16px}
+    .muted{color:var(--muted)}
+    label{display:block;font-size:.85rem;color:var(--muted);margin-bottom:6px}
+
+    /* 入力欄：高さ統一 */
+    input,select{
+      width:100%; height:44px; padding:0 12px;
+      border-radius:10px; border:1px solid #2a2d36; background:#101117; color:var(--text);
+      box-sizing:border-box;
+    }
+    input[type="date"]{ padding:0 8px }
+    /* カレンダーアイコンを明るく（Chrome/Edge/Safari） */
+    input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.8); cursor: pointer; }
+
+    button{appearance:none;border:none;border-radius:10px;background:var(--brand);color:#001321;padding:10px 14px;font-weight:600;cursor:pointer}
+    button.ghost{background:transparent;border:1px solid #313442;color:var(--text)}
+    button.danger{background:transparent;border:1px solid #3c2230;color:#ff9aa6}
+
+    table{width:100%;border-collapse:collapse}
+    th,td{padding:10px;border-bottom:1px solid #1e2028;font-size:.95rem}
+    th{color:#aab2bb;font-weight:600;text-align:left}
+    tr:hover{background:#131923}
+    .toolbar{display:flex;gap:8px;flex-wrap:wrap}
+
+    /* —— 入力フォームの整列 —— */
+    .form-grid{
+      display:grid;
+      grid-template-columns: 120px 1fr; /* 左:日付/金額は120px固定、右:品名/カテゴリは残り */
+      gap:12px;
+      align-items:center;
+    }
+    .form-row{display:contents}
+    .form-row.full{grid-column:1 / -1; display:block}
+
+    .grid-2{display:grid;gap:16px}
+    @media(min-width:960px){.grid-2{grid-template-columns:1fr 1fr}}
+    .kpi{background:#0f131b;border:1px solid #222638;border-radius:12px;padding:10px 12px;display:inline-block;margin-right:10px}
+    .kpi .v{font-size:1.2rem;font-weight:700}
+
+    /* グラフ用（レスポンシブ） */
+    .chart-box{height:clamp(220px, 45vw, 360px);}
+    .chart-box canvas{width:100% !important; height:100% !important; display:block;}
+    /* スマホでは円グラフをさらに大きく */
+    @media (max-width: 480px){
+      .chart-box.pie{height:clamp(320px, 90vw, 480px);}
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>買い物可視化Webアプリ</h1>
+
+  <!-- 入力カード -->
+  <section class="card">
+    <div class="card-h">
+      <strong>新規入力</strong>
+      <div class="toolbar">
+        <button class="ghost" id="exportCsvBtn">CSVエクスポート</button>
+        <label class="ghost" style="display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;border:1px solid #313442;cursor:pointer">
+          CSVインポート<input id="importCsv" type="file" accept=".csv" hidden>
+        </label>
+      </div>
+    </div>
+    <div class="card-b">
+      <div class="form-grid">
+        <!-- 1行目 -->
+        <div class="form-row">
+          <div>
+            <label>日付</label>
+            <input id="fDate" type="date" />
+          </div>
+          <div>
+            <label>品名</label>
+            <input id="fItem" placeholder="本 / シャツ / ガジェット など" />
+          </div>
+        </div>
+        <!-- 2行目 -->
+        <div class="form-row">
+          <div>
+            <label>金額</label>
+            <input id="fAmount" inputmode="numeric" placeholder="例: 3500" />
+          </div>
+          <div>
+            <label>カテゴリ</label>
+            <select id="fCategory"></select>
+          </div>
+        </div>
+        <!-- 3行目（左右外端に揃う全幅） -->
+        <div class="form-row full">
+          <label>メモ</label>
+          <input id="fMemo" placeholder="任意" />
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:12px">
+        <button id="addBtn">追加</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ダッシュボード -->
+  <section class="card">
+    <div class="card-h">
+      <strong>ダッシュボード</strong>
+      <div class="toolbar">
+        <label>表示月 <input type="month" id="filterMonth" style="width:180px"/></label>
+        <label>棒グラフ <select id="barMode"><option value="daily">日別（1〜31固定）</option><option value="monthly">月別（1〜12固定）</option></select></label>
+        <label>円グラフ <select id="pieRange"><option value="month">月間（選択月）</option><option value="year">年間（選択年）</option><option value="all">全データ</option></select></label>
+      </div>
+    </div>
+    <div class="card-b">
+      <div class="kpi"><div class="t muted">合計</div><div class="v" id="kpiTotal">¥0</div></div>
+      <div class="kpi"><div class="t muted">日割り平均</div><div class="v" id="kpiAvg">¥0</div></div>
+      <div class="grid-2" style="margin-top:12px">
+        <div class="card">
+          <div class="card-h"><strong>棒グラフ</strong></div>
+          <div class="card-b"><div class="chart-box"><canvas id="byBarChart"></canvas></div></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><strong>円グラフ</strong></div>
+          <!-- ▼ pie クラスでスマホ時の高さを増やす -->
+          <div class="card-b"><div class="chart-box pie"><canvas id="byPieChart"></canvas></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 一覧 -->
+  <section class="card">
+    <div class="card-h">
+      <strong>最近の入力</strong>
+      <div class="toolbar">
+        <button class="danger" id="deleteSelectedBtn">選択削除</button>
+      </div>
+    </div>
+    <div class="card-b">
+      <div style="overflow:auto">
+        <table id="table">
+          <thead>
+            <tr>
+              <th style="width:60px">選択</th>
+              <th>日付</th><th>お店・サイト</th><th>品名</th>
+              <th>金額</th><th>カテゴリ</th><th>メモ</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+  const STORAGE_KEY = 'shopping-log-v1';
+  const DEFAULT_CATS = ['ガジェット','衣服','靴・バッグ','書籍・学習','日用品','外食','美容','趣味','ペット','その他'];
+
+  // 共感覚に基づくカテゴリ色（最終版）
+  const CATEGORY_COLORS = {
+    'ガジェット': '#e74c3c',   // 赤
+    '衣服': '#ffffff',         // 白
+    '靴・バッグ': '#e1a95f',   // オレンジ寄りゴールド
+    '書籍・学習': '#1f3a93',   // ネイビー
+    '日用品': '#7f8c8d',       // 濃いグレー
+    '外食': '#27ae60',         // 緑
+    '美容': '#f4d03f',         // 明るい黄色
+    '趣味': '#145a32',         // 濃いグリーン
+    'ペット': '#ff69b4',       // フラミンゴピンク
+    'その他': '#5dade2'        // 薄いブルー
+  };
+
+  const state = { entries: [], categories: [...DEFAULT_CATS] };
+
+  const $ = (q)=>document.querySelector(q);
+  const $$ = (q)=>document.querySelectorAll(q);
+  const yen = (n)=>'¥'+(Math.round(n).toLocaleString('ja-JP'));
+  const todayISO = ()=> new Date().toISOString().slice(0,10);
+  const monthKey = (iso)=> iso.slice(0,7);
+
+  // refs
+  const fDate=$('#fDate'), fItem=$('#fItem'), fAmount=$('#fAmount'), fCategory=$('#fCategory'), fMemo=$('#fMemo');
+  const addBtn=$('#addBtn');
+  const filterMonth=$('#filterMonth');
+  const barMode=$('#barMode');
+  const pieRange=$('#pieRange');
+  const deleteSelectedBtn=$('#deleteSelectedBtn');
+  const tbody=$('#table tbody');
+  const kpiTotal=$('#kpiTotal'), kpiAvg=$('#kpiAvg');
+
+  let barChart, pieChart;
+
+  function save(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+  function load(){
+    const raw=localStorage.getItem(STORAGE_KEY);
+    if(raw){
+      try{
+        const obj=JSON.parse(raw);
+        state.entries = obj.entries || [];
+        state.categories = (obj.categories && obj.categories.length) ? obj.categories : [...DEFAULT_CATS];
+      }catch(e){
+        state.entries = [];
+        state.categories = [...DEFAULT_CATS];
+      }
+    }
+  }
+
+  function refreshCategoryOptions(){
+    if(!Array.isArray(state.categories) || state.categories.length===0){
+      state.categories = [...DEFAULT_CATS]; save();
+    }
+    fCategory.innerHTML = state.categories.map(c=>`<option value="${c}">${c}</option>`).join('');
+  }
+
+  function addEntry(){
+    const amount = Number(String(fAmount.value).replace(/[^0-9]/g,''));
+    if(!fDate.value || !amount || !fItem.value){ alert('日付・金額・品名を入力してください'); return; }
+    state.entries.unshift({
+      id:crypto.randomUUID(),
+      date:fDate.value,
+      store:'',
+      item:fItem.value.trim(),
+      amount,
+      category:fCategory.value,
+      memo:fMemo.value.trim()
+    });
+    save(); render();
+    fItem.value=''; fAmount.value=''; fMemo.value='';
+  }
+
+  function renderTable(){
+    const m = filterMonth.value;
+    const rows = state.entries.filter(e=>monthKey(e.date)===m);
+    tbody.innerHTML = rows.map((e)=>`<tr>
+      <td><input type="checkbox" data-id="${e.id}"></td>
+      <td>${e.date}</td>
+      <td>${escapeHtml(e.store || '')}</td>
+      <td>${escapeHtml(e.item)}</td>
+      <td>${yen(e.amount)}</td>
+      <td>${escapeHtml(e.category)}</td>
+      <td>${escapeHtml(e.memo||'')}</td>
+    </tr>`).join('');
+  }
+
+  function deleteSelected(){
+    const ids = Array.from($$('#table tbody input[type="checkbox"]:checked')).map(c=>c.getAttribute('data-id'));
+    if(ids.length===0){ alert('削除する行を選択してください'); return; }
+    state.entries = state.entries.filter(e=> !ids.includes(e.id));
+    save(); render();
+  }
+
+  // Charts helpers
+  const dailyLabels = Array.from({length:31},(_,i)=> `${i+1}`);
+  const monthlyLabels = Array.from({length:12},(_,i)=> `${i+1}`);
+
+  function getDailyData(entries, year, month){
+    const arr = Array(31).fill(0);
+    entries.forEach(e=>{
+      const d=new Date(e.date);
+      if(d.getFullYear()===year && d.getMonth()===month){
+        arr[d.getDate()-1]+=e.amount;
+      }
+    });
+    return arr;
+  }
+  function getMonthlyData(entries, year){
+    const arr = Array(12).fill(0);
+    entries.forEach(e=>{
+      const d=new Date(e.date);
+      if(d.getFullYear()===year){
+        arr[d.getMonth()]+=e.amount;
+      }
+    });
+    return arr;
+  }
+  function getCategoryData(range, mKey){
+    const map = new Map();
+    state.entries.forEach(e=>{
+      const d=new Date(e.date);
+      const keyM = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+      if(range==='month' && keyM!==mKey) return;
+      if(range==='year' && String(d.getFullYear())!==mKey.slice(0,4)) return;
+      map.set(e.category, (map.get(e.category)||0) + e.amount);
+    });
+    const labels = Array.from(map.keys());
+    const values = labels.map(l=> map.get(l));
+    return {labels, values};
+  }
+
+  function renderCharts(){
+    const [yy,mm] = filterMonth.value.split('-').map(Number);
+
+    // BAR
+    const ctx1 = $('#byBarChart');
+    const dataDaily = getDailyData(state.entries, yy, mm-1);
+    const dataMonthly = getMonthlyData(state.entries, yy);
+    const mode = barMode.value;
+    const labels = mode==='daily'? dailyLabels : monthlyLabels;
+    const series = mode==='daily'? dataDaily : dataMonthly;
+
+    barChart?.destroy();
+    barChart = new Chart(ctx1,{
+      type:'bar',
+      data:{ labels, datasets:[{ label: mode==='daily'? '日別合計' : '月別合計', data: series, maxBarThickness:22 }] },
+      options:{
+        responsive:true,
+        maintainAspectRatio:false,
+        scales:{
+          x:{ ticks:{ maxRotation:0, autoSkip:true, maxTicksLimit:mode==='daily'? 16 : 12 } },
+          y:{ ticks:{ callback:v=>'¥'+Number(v).toLocaleString('ja-JP') }, beginAtZero:true }
+        },
+        plugins:{ legend:{ display:false } }
+      }
+    });
+
+    // KPI
+    const total = dataDaily.reduce((a,b)=>a+b,0);
+    kpiTotal.textContent = yen(total);
+    const daysInMonth = new Date(yy, mm, 0).getDate();
+    kpiAvg.textContent = yen(total / daysInMonth);
+
+    // PIE（カテゴリ色＋スマホ最適化＋薄グレー境界線）
+    const ctx2 = $('#byPieChart');
+    const {labels:pl, values:pv} = getCategoryData(pieRange.value, filterMonth.value);
+    const isMobile = window.matchMedia('(max-width: 480px)').matches;
+    pieChart?.destroy();
+    pieChart = new Chart(ctx2,{
+      type:'pie',
+      data:{
+        labels: pl,
+        datasets:[{
+          data: pv,
+          backgroundColor: pl.map(l => CATEGORY_COLORS[l] || '#cccccc'),
+          borderColor: '#cccccc', // 薄いグレー
+          borderWidth: 1.5
+        }]
+      },
+      options:{
+        responsive:true,
+        maintainAspectRatio:false,
+        layout:{ padding:{ bottom: isMobile ? 6 : 10 } },
+        plugins:{
+          legend:{
+            position:'bottom',
+            labels:{
+              color:'#e7e9ea',
+              boxWidth:  isMobile ? 12 : 18,
+              boxHeight: isMobile ? 12 : 18,
+              padding:   isMobile ? 8  : 12,
+              font:{ size: isMobile ? 11 : 13 }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function render(){ renderTable(); renderCharts(); }
+
+  // CSV I/O
+  $('#exportCsvBtn').onclick = ()=>{
+    const header = ['date','store','item','amount','category','memo'];
+    const rows = state.entries.map(e=> [
+      e.date, e.store, e.item, e.amount, e.category,
+      (e.memo || '').replaceAll('\r\n',' ').replaceAll('\n',' ')
+    ]);
+    const csv = [header, ...rows]
+      .map(r => r.map(v => '"' + String(v).replaceAll('"','""') + '"').join(','))
+      .join('\n');
+    const blob = new Blob([csv],{type:'text/csv;charset=utf-8;'});
+    const url = URL.createObjectURL(blob);
+    const a=document.createElement('a'); a.href=url; a.download='shopping-log.csv'; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  $('#importCsv').onchange = (e)=>{
+    const f = e.target.files?.[0]; if(!f) return; const reader = new FileReader();
+    reader.onload = ()=>{
+      const text=String(reader.result||'');
+      const lines = text.split(/\r?\n/).filter(Boolean);
+      const [head,...rest]=lines;
+      const cols=head.split(',').map(s=>s.replaceAll('"',''));
+      const idx=(n)=> cols.findIndex(c=>c===n);
+      const ni=idx('date'),si=idx('store'),ii=idx('item'),ai=idx('amount'),ci=idx('category'),mi=idx('memo');
+      const imported = rest.map(line=>{
+        const p=line.split(',').map(s=>s.replaceAll('"',''));
+        return {
+          id:crypto.randomUUID(),
+          date:p[ni]||todayISO(),
+          store:p[si]||'',
+          item:p[ii]||'',
+          amount:Number(p[ai]||0),
+          category:p[ci]||DEFAULT_CATS[0],
+          memo:p[mi]||''
+        };
+      });
+      state.entries = [...imported, ...state.entries]; save(); render();
+    };
+    reader.readAsText(f);
+  };
+
+  function escapeHtml(s){ return String(s).replace(/[&<>"]/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m])); }
+
+  // Init
+  (function init(){
+    load();
+
+    // 初期セット
+    const today = todayISO();
+    if(!Array.isArray(state.categories) || state.categories.length===0){
+      state.categories = [...DEFAULT_CATS]; save();
+    }
+    fDate.value = today;
+    filterMonth.value = monthKey(today);
+    refreshCategoryOptions();
+
+    // バインド
+    addBtn.onclick = addEntry;
+    filterMonth.onchange = render;
+    barMode.onchange = renderCharts;
+    pieRange.onchange = renderCharts;
+    deleteSelectedBtn.onclick = deleteSelected;
+
+    // 初回描画
+    render();
+
+    // 回転・リサイズ対応
+    window.addEventListener('resize', ()=>{ barChart?.resize(); pieChart?.resize(); });
+    window.addEventListener('orientationchange', ()=>{ setTimeout(()=>{ barChart?.resize(); pieChart?.resize(); }, 250); });
+  })();
+</script>
+</body>
+</html>
